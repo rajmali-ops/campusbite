@@ -1,7 +1,6 @@
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
-import Link from 'next/link';
 import {
   Tv,
   Search,
@@ -23,6 +22,8 @@ import {
   Pencil,
   PlusCircle,
   X,
+  BarChart3,
+  Download,
 } from 'lucide-react';
 import { User, MenuItem, Order, OrderStatus } from '@/types';
 import { syncBus } from '@/lib/syncChannel';
@@ -63,7 +64,7 @@ export default function StaffDashboardPage() {
   const [editItemAvailable, setEditItemAvailable] = useState<boolean>(true);
   const [editItemError, setEditItemError] = useState<string>('');
 
-  const [activeTab, setActiveTab] = useState<'pos' | 'kitchen' | 'inventory'>('pos');
+  const [activeTab, setActiveTab] = useState<'pos' | 'kitchen' | 'inventory' | 'analytics'>('pos');
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
   const [users, setUsers] = useState<User[]>([]);
@@ -487,6 +488,29 @@ export default function StaffDashboardPage() {
     window.open('/tv', 'CampusBiteTVDisplay', 'width=1920,height=1080,menubar=no,toolbar=no,location=no');
   };
 
+  const exportDailySalesCsv = () => {
+    const rows = [['Token', 'OrderID', 'StudentCode', 'StudentName', 'Status', 'TotalINR', 'CreatedAt', 'Items']];
+    orders.forEach((o) => {
+      rows.push([
+        String(o.tokenNumber),
+        o.id,
+        o.uniqueCode,
+        `"${(o.userName || '').replace(/"/g, '""')}"`,
+        o.status,
+        String(o.totalAmount),
+        o.createdAt,
+        `"${o.items.map((i) => `${i.quantity}x ${i.name}`).join('; ').replace(/"/g, '""')}"`,
+      ]);
+    });
+    const blob = new Blob([rows.map((r) => r.join(',')).join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'campusbite-daily-sales.csv';
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const posCategories = ['All', 'Snacks', 'Quick Meals', 'Beverages', 'Combos'];
   const filteredPosMenu = menuItems.filter((i) =>
     selectedPosCategory === 'All' ? true : i.category === selectedPosCategory
@@ -595,9 +619,6 @@ export default function StaffDashboardPage() {
             <div>
               Default Master PIN: <strong className="text-[#FDBA74] font-mono">1234</strong>
             </div>
-            <Link href="/" className="text-[#D4CEE8] hover:text-white underline text-[11px] block">
-              ← Return to Student Portal
-            </Link>
           </div>
         </div>
       </div>
@@ -651,13 +672,6 @@ export default function StaffDashboardPage() {
             <ExternalLink className="w-3 h-3 opacity-70" />
           </button>
 
-          <Link
-            href="/"
-            className="h-8 px-2.5 rounded-lg bg-[#231F36] hover:bg-[#2C2745] border-[1.5px] border-[#332D4F] text-xs font-bold text-[#D4CEE8] hidden sm:inline-flex items-center"
-          >
-            Student View
-          </Link>
-
           <button
             onClick={handleLockTerminal}
             className="h-8 px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border-[1.5px] border-rose-500/35 text-xs font-bold text-rose-300 inline-flex items-center gap-1"
@@ -708,6 +722,18 @@ export default function StaffDashboardPage() {
         >
           <PackagePlus className="w-3.5 h-3.5" />
           <span>Inventory & Menu</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('analytics')}
+          className={`h-8 px-3.5 rounded-lg text-xs font-bold transition whitespace-nowrap inline-flex items-center gap-1.5 ${
+            activeTab === 'analytics'
+              ? 'bg-[#F25C2A] text-white'
+              : 'text-[#948CB3] hover:text-white hover:bg-[#231F36]'
+          }`}
+        >
+          <BarChart3 className="w-3.5 h-3.5" />
+          <span>Sales Analytics</span>
         </button>
       </div>
 
@@ -1255,6 +1281,204 @@ export default function StaffDashboardPage() {
             </div>
           </div>
         )}
+
+        {/* TAB 4: DAILY SALES ANALYTICS */}
+        {activeTab === 'analytics' && (() => {
+          const collectedRevenue = orders
+            .filter((o) => o.status === 'collected')
+            .reduce((s, o) => s + o.totalAmount, 0);
+          const pendingRevenue = todayRevenue - collectedRevenue;
+          const avgOrder = orders.length ? Math.round(todayRevenue / orders.length) : 0;
+          const collectedCount = orders.filter((o) => o.status === 'collected').length;
+          const preparingCount = orders.filter((o) => o.status === 'preparing').length;
+          const receivedCount = orders.filter((o) => o.status === 'received').length;
+
+          const itemTotals: Record<string, { name: string; qty: number; rev: number }> = {};
+          const catTotals: Record<string, number> = {
+            Snacks: 0,
+            'Quick Meals': 0,
+            Beverages: 0,
+            Combos: 0,
+          };
+
+          orders.forEach((ord) => {
+            ord.items.forEach((it) => {
+              if (!itemTotals[it.name]) itemTotals[it.name] = { name: it.name, qty: 0, rev: 0 };
+              itemTotals[it.name].qty += it.quantity;
+              itemTotals[it.name].rev += it.price * it.quantity;
+              const m = menuItems.find((x) => x.id === it.id || x.name === it.name);
+              const cat = m ? m.category : 'Snacks';
+              catTotals[cat] = (catTotals[cat] || 0) + it.price * it.quantity;
+            });
+          });
+
+          const topItems = Object.values(itemTotals).sort((a, b) => b.rev - a.rev).slice(0, 6);
+          const maxItemRev = topItems[0]?.rev || 1;
+          const maxCatRev = Math.max(1, ...Object.values(catTotals));
+
+          return (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-extrabold">Daily Sales Analytics</h3>
+                  <p className="text-xs text-[#948CB3]">
+                    Live revenue, top-selling dishes, and transaction ledger
+                  </p>
+                </div>
+                <button
+                  onClick={exportDailySalesCsv}
+                  className="h-8 px-3 rounded-lg bg-[#F25C2A] hover:bg-[#D64516] text-white text-xs font-extrabold inline-flex items-center gap-1.5"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Export CSV</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="bg-[#191626] border-[1.5px] border-[#332D4F] rounded-xl p-4">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#948CB3]">
+                    Total Revenue
+                  </div>
+                  <div className="text-2xl font-extrabold text-[#22C55E] tabular-nums mt-1">
+                    ₹{todayRevenue}
+                  </div>
+                  <div className="text-[11px] text-[#948CB3] mt-1 tabular-nums">
+                    Collected ₹{collectedRevenue} · Pending ₹{pendingRevenue}
+                  </div>
+                </div>
+
+                <div className="bg-[#191626] border-[1.5px] border-[#332D4F] rounded-xl p-4">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#948CB3]">
+                    Total Orders
+                  </div>
+                  <div className="text-2xl font-extrabold tabular-nums mt-1">{orders.length}</div>
+                  <div className="text-[11px] text-[#948CB3] mt-1 tabular-nums">
+                    Avg Ticket ₹{avgOrder}
+                  </div>
+                </div>
+
+                <div className="bg-[#191626] border-[1.5px] border-[#332D4F] rounded-xl p-4">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#948CB3]">
+                    Fulfilled
+                  </div>
+                  <div className="text-2xl font-extrabold text-[#FDBA74] tabular-nums mt-1">
+                    {collectedCount}/{orders.length}
+                  </div>
+                  <div className="text-[11px] text-[#948CB3] mt-1 tabular-nums">
+                    {readyCount} Ready · {preparingCount} Prep · {receivedCount} New
+                  </div>
+                </div>
+
+                <div className="bg-[#191626] border-[1.5px] border-[#332D4F] rounded-xl p-4">
+                  <div className="text-[11px] font-bold uppercase tracking-wider text-[#948CB3]">
+                    Menu Health
+                  </div>
+                  <div className="text-2xl font-extrabold text-sky-400 tabular-nums mt-1">
+                    {menuItems.filter((m) => m.stockQuantity > 0 && m.isAvailable).length}/
+                    {menuItems.length}
+                  </div>
+                  <div className="text-[11px] text-[#948CB3] mt-1">Dishes in stock</div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <div className="bg-[#191626] border-[1.5px] border-[#332D4F] rounded-xl p-4 space-y-3">
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#D4CEE8]">
+                    Top Selling Dishes
+                  </h4>
+                  {topItems.length === 0 ? (
+                    <p className="text-xs text-[#948CB3]">No order data recorded yet.</p>
+                  ) : (
+                    <div className="space-y-3">
+                      {topItems.map((it) => (
+                        <div key={it.name}>
+                          <div className="flex justify-between text-xs mb-1">
+                            <span className="font-bold">{it.name}</span>
+                            <span className="text-[#948CB3] tabular-nums">
+                              {it.qty} sold · <strong className="text-white">₹{it.rev}</strong>
+                            </span>
+                          </div>
+                          <div className="h-2 rounded-full bg-[#12101C] overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[#F25C2A]"
+                              style={{ width: `${Math.round((it.rev / maxItemRev) * 100)}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="bg-[#191626] border-[1.5px] border-[#332D4F] rounded-xl p-4 space-y-3">
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#D4CEE8]">
+                    Category Revenue Breakdown
+                  </h4>
+                  <div className="space-y-3">
+                    {Object.entries(catTotals).map(([cat, rev]) => (
+                      <div key={cat}>
+                        <div className="flex justify-between text-xs mb-1">
+                          <span className="font-bold">{cat}</span>
+                          <span className="font-bold text-[#86EFAC] tabular-nums">₹{rev}</span>
+                        </div>
+                        <div className="h-2 rounded-full bg-[#12101C] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[#22C55E]"
+                            style={{ width: `${Math.round((rev / maxCatRev) * 100)}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-[#191626] border-[1.5px] border-[#332D4F] rounded-xl overflow-x-auto">
+                <div className="px-4 py-3 border-b border-[#332D4F] flex items-center justify-between">
+                  <h4 className="text-xs font-extrabold uppercase tracking-wider text-[#D4CEE8]">
+                    Recent Transactions
+                  </h4>
+                  <span className="text-[11px] text-[#948CB3] tabular-nums">
+                    {orders.length} total
+                  </span>
+                </div>
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-[#12101C] text-[#948CB3] font-bold border-b border-[#332D4F]">
+                    <tr>
+                      <th className="py-2.5 px-4">Token</th>
+                      <th className="py-2.5 px-4">Student</th>
+                      <th className="py-2.5 px-4">Items</th>
+                      <th className="py-2.5 px-4">Status</th>
+                      <th className="py-2.5 px-4 text-right">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#332D4F]/60">
+                    {orders.slice(0, 15).map((o) => (
+                      <tr key={o.id}>
+                        <td className="py-2.5 px-4 font-mono font-bold">#{o.tokenNumber}</td>
+                        <td className="py-2.5 px-4">
+                          {o.userName}{' '}
+                          <span className="font-mono text-[11px] text-[#948CB3]">{o.uniqueCode}</span>
+                        </td>
+                        <td className="py-2.5 px-4 text-[#D4CEE8]">
+                          {o.items.map((i) => `${i.quantity}× ${i.name}`).join(', ')}
+                        </td>
+                        <td className="py-2.5 px-4 uppercase text-[10px] font-bold">
+                          <span className="px-2 py-0.5 rounded bg-[#231F36] text-[#FDBA74]">
+                            {o.status}
+                          </span>
+                        </td>
+                        <td className="py-2.5 px-4 text-right font-bold tabular-nums">
+                          ₹{o.totalAmount}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        })()}
       </main>
 
       {/* ADD ITEM MODAL */}

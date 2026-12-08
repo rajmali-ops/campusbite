@@ -11,7 +11,6 @@ import {
   Search,
   LogOut,
   Tv,
-  ChefHat,
   Eye,
   EyeOff,
   Sun,
@@ -23,6 +22,8 @@ import {
   Plus,
   Minus,
   ChevronRight,
+  RotateCcw,
+  Receipt,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { User, MenuItem, Order } from '@/types';
@@ -33,6 +34,9 @@ import { CanteenMascot, DishIllustration } from '@/components/DishIllustration';
 export default function StudentPortalPage() {
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [activeOrder, setActiveOrder] = useState<Order | null>(null);
+  const [pastOrders, setPastOrders] = useState<Order[]>([]);
+  const [expandedReceipts, setExpandedReceipts] = useState<Record<string, boolean>>({});
+  const [reorderToast, setReorderToast] = useState<string>('');
   const [menuItems, setMenuItems] = useState<MenuItem[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -50,6 +54,8 @@ export default function StudentPortalPage() {
 
   // Registration / Login Form State
   const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('register');
+  const [loginIdentifier, setLoginIdentifier] = useState<string>('');
   const [authName, setAuthName] = useState<string>('');
   const [authPhone, setAuthPhone] = useState<string>('');
   const [authPassword, setAuthPassword] = useState<string>('');
@@ -86,33 +92,45 @@ export default function StudentPortalPage() {
   const fetchActiveOrder = useCallback(
     async (userId: string) => {
       try {
-        const res = await fetch(`/api/orders?userId=${userId}&active=true`);
+        const res = await fetch(`/api/orders?userId=${userId}`);
         const data = await res.json();
-        if (data.success && data.order) {
-          setActiveOrder(data.order);
+        if (data.success && Array.isArray(data.orders)) {
+          const userOrders: Order[] = data.orders;
+          const active = userOrders.find((o) => o.status !== 'collected') || null;
+          const collected = userOrders
+            .filter((o) => o.status === 'collected')
+            .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
 
-          if (data.order.status === 'ready' && previousStatus !== 'ready') {
-            playOrderReadyChime();
-            if (typeof navigator !== 'undefined' && navigator.vibrate) {
+          setPastOrders(collected);
+          if (active) {
+            setActiveOrder(active);
+            if (active.status === 'ready' && previousStatus !== 'ready') {
+              playOrderReadyChime();
+              if (typeof navigator !== 'undefined' && navigator.vibrate) {
+                try {
+                  navigator.vibrate([200, 100, 300]);
+                } catch {}
+              }
               try {
-                navigator.vibrate([200, 100, 300]);
+                confetti({
+                  particleCount: 80,
+                  spread: 60,
+                  origin: { y: 0.6 },
+                });
               } catch {}
             }
-            try {
-              confetti({
-                particleCount: 80,
-                spread: 60,
-                origin: { y: 0.6 },
-              });
-            } catch {}
+            setPreviousStatus(active.status);
+          } else {
+            setActiveOrder(null);
+            setPreviousStatus(null);
           }
-          setPreviousStatus(data.order.status);
         } else {
           setActiveOrder(null);
+          setPastOrders([]);
           setPreviousStatus(null);
         }
       } catch (err) {
-        console.error('Failed to fetch active order:', err);
+        console.error('Failed to fetch orders:', err);
       }
     },
     [previousStatus]
@@ -143,6 +161,40 @@ export default function StudentPortalPage() {
     });
     return () => unsubscribe();
   }, [currentUser?.id, fetchActiveOrder, fetchMenu]);
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError('');
+    const q = loginIdentifier.trim();
+    if (!q) {
+      setAuthError('Enter your Student ID (e.g. CB-1042) or Mobile Number.');
+      return;
+    }
+
+    setIsLoadingAuth(true);
+    try {
+      const res = await fetch(`/api/users?q=${encodeURIComponent(q)}`);
+      const data = await res.json();
+      if (!data.success || !data.user) {
+        setAuthError('No student found for that ID or mobile number. Try Registering.');
+        return;
+      }
+      const user: User = data.user;
+      if (authPassword.trim() && user.password && user.password !== authPassword.trim()) {
+        setAuthError('Incorrect PIN / Password for this student account.');
+        return;
+      }
+      setCurrentUser(user);
+      localStorage.setItem('campusbite_student_user', JSON.stringify(user));
+      setShowAuthModal(false);
+      setAuthPassword('');
+      playOrderReadyChime();
+    } catch (err: any) {
+      setAuthError(err.message || 'Network error');
+    } finally {
+      setIsLoadingAuth(false);
+    }
+  };
 
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -183,8 +235,43 @@ export default function StudentPortalPage() {
     localStorage.removeItem('campusbite_student_user');
     setCurrentUser(null);
     setActiveOrder(null);
+    setPastOrders([]);
     setCart({});
+    setAuthMode('login');
     setShowAuthModal(true);
+  };
+
+  const handleReorder = (ord: Order) => {
+    const nextCart: Record<string, number> = { ...cart };
+    let added = 0;
+    const skipped: string[] = [];
+
+    for (const it of ord.items) {
+      const liveItem = menuItems.find((m) => m.id === it.id || m.name === it.name);
+      if (liveItem && liveItem.isAvailable && liveItem.stockQuantity > 0) {
+        nextCart[liveItem.id] = Math.min(
+          liveItem.stockQuantity,
+          (nextCart[liveItem.id] || 0) + it.quantity
+        );
+        added++;
+      } else {
+        skipped.push(it.name);
+      }
+    }
+
+    if (added === 0) {
+      setReorderToast('Items from this past order are currently sold out.');
+      setTimeout(() => setReorderToast(''), 3000);
+      return;
+    }
+
+    setCart(nextCart);
+    if (skipped.length > 0) {
+      setReorderToast(`Added available items (sold out: ${skipped.join(', ')})`);
+      setTimeout(() => setReorderToast(''), 3500);
+    }
+    setActiveView('menu');
+    setShowCheckout(true);
   };
 
   const addToCart = (item: MenuItem) => {
@@ -346,14 +433,6 @@ export default function StudentPortalPage() {
             >
               {isDarkTheme ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
             </button>
-
-            <Link
-              href="/staff"
-              className={`w-8 h-8 rounded-lg border-[1.5px] flex items-center justify-center text-[#F25C2A] ${t.surface2}`}
-              title="Staff POS Terminal"
-            >
-              <ChefHat className="w-4 h-4" />
-            </Link>
 
             <Link
               href="/tv"
@@ -728,6 +807,124 @@ export default function StudentPortalPage() {
                 </button>
               </div>
             )}
+
+            {reorderToast && (
+              <div className="p-2.5 rounded-xl bg-[#1B182E] border border-[#22C55E] text-[#86EFAC] text-xs font-bold text-center">
+                {reorderToast}
+              </div>
+            )}
+
+            {/* Order History Section */}
+            <div className="space-y-3 pt-2">
+              <div className="grid grid-cols-3 gap-2">
+                <div className={`rounded-xl border-[1.5px] p-3 text-center ${t.card}`}>
+                  <div className="text-base font-extrabold tabular-nums text-[#F25C2A]">
+                    {activeOrder ? 1 : 0}
+                  </div>
+                  <div className={`text-[10.5px] font-bold ${t.muted}`}>Active</div>
+                </div>
+                <div className={`rounded-xl border-[1.5px] p-3 text-center ${t.card}`}>
+                  <div className="text-base font-extrabold tabular-nums">{pastOrders.length}</div>
+                  <div className={`text-[10.5px] font-bold ${t.muted}`}>Past Orders</div>
+                </div>
+                <div className={`rounded-xl border-[1.5px] p-3 text-center ${t.card}`}>
+                  <div className="text-base font-extrabold tabular-nums text-[#15803D]">
+                    ₹
+                    {pastOrders.reduce((s, o) => s + o.totalAmount, 0) +
+                      (activeOrder ? activeOrder.totalAmount : 0)}
+                  </div>
+                  <div className={`text-[10.5px] font-bold ${t.muted}`}>Total Spent</div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#78728C]">
+                  Order History ({pastOrders.length})
+                </h3>
+              </div>
+
+              {pastOrders.length === 0 ? (
+                <div className={`rounded-2xl border-[1.5px] p-6 text-center text-xs ${t.card} ${t.muted}`}>
+                  Your completed orders will appear here with receipts and 1-tap reorder.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {pastOrders.map((ord) => {
+                    const isOpen = Boolean(expandedReceipts[ord.id]);
+                    return (
+                      <div key={ord.id} className={`rounded-2xl border-[1.5px] p-3.5 space-y-2.5 ${t.card}`}>
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono text-sm font-extrabold tabular-nums">
+                                Token #{ord.tokenNumber}
+                              </span>
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-[#ECFDF3] text-[#15803D]">
+                                Collected
+                              </span>
+                            </div>
+                            <div className={`text-[11px] mt-0.5 ${t.muted}`}>
+                              {new Date(ord.createdAt).toLocaleString([], {
+                                month: 'short',
+                                day: 'numeric',
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </div>
+                          </div>
+                          <div className="text-sm font-extrabold tabular-nums">₹{ord.totalAmount}</div>
+                        </div>
+
+                        <div className={`text-xs ${t.muted}`}>
+                          {ord.items.map((it) => `${it.quantity}× ${it.name}`).join(' · ')}
+                        </div>
+
+                        {isOpen && (
+                          <div className={`rounded-xl border border-dashed p-2.5 text-[11px] space-y-1 ${t.surface2}`}>
+                            <div className="flex justify-between font-bold">
+                              <span>Digital Receipt</span>
+                              <span className="font-mono opacity-80">{ord.id.slice(0, 12)}</span>
+                            </div>
+                            {ord.items.map((it, idx) => (
+                              <div key={idx} className="flex justify-between">
+                                <span>
+                                  {it.quantity}× {it.name}
+                                </span>
+                                <span className="font-mono tabular-nums">₹{it.price * it.quantity}</span>
+                              </div>
+                            ))}
+                            <div className="flex justify-between pt-1 border-t border-inherit font-bold">
+                              <span>Pickup PIN Verified</span>
+                              <span className="font-mono">{ord.pickupPin}</span>
+                            </div>
+                          </div>
+                        )}
+
+                        <div className="flex items-center justify-between pt-1 border-t border-inherit">
+                          <button
+                            onClick={() =>
+                              setExpandedReceipts((prev) => ({ ...prev, [ord.id]: !prev[ord.id] }))
+                            }
+                            className={`text-[11.5px] font-bold inline-flex items-center gap-1 ${t.muted}`}
+                          >
+                            <Receipt className="w-3.5 h-3.5" />
+                            <span>{isOpen ? 'Hide Receipt' : 'View Receipt'}</span>
+                          </button>
+
+                          <button
+                            onClick={() => handleReorder(ord)}
+                            className="h-7 px-3 rounded-lg bg-[#FFF0EA] border border-[#F25C2A] text-[#F25C2A] text-[11.5px] font-extrabold inline-flex items-center gap-1"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Reorder</span>
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -963,8 +1160,37 @@ export default function StudentPortalPage() {
               </div>
               <h3 className="text-lg font-extrabold">Canteen Department</h3>
               <p className="text-xs text-[#9890B5]">
-                Register once to get your permanent <span className="font-mono text-[#FDBA74]">CB-XXXX</span> Canteen ID.
+                {authMode === 'login'
+                  ? 'Sign in with your permanent CB-XXXX ID or mobile number.'
+                  : 'Register once to get your permanent CB-XXXX Canteen ID.'}
               </p>
+            </div>
+
+            <div className="grid grid-cols-2 gap-1 bg-[#12101C] border border-[#312C4A] p-1 rounded-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('login');
+                  setAuthError('');
+                }}
+                className={`h-8 rounded-lg text-xs font-bold transition ${
+                  authMode === 'login' ? 'bg-[#F25C2A] text-white' : 'text-[#9890B5] hover:text-white'
+                }`}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('register');
+                  setAuthError('');
+                }}
+                className={`h-8 rounded-lg text-xs font-bold transition ${
+                  authMode === 'register' ? 'bg-[#F25C2A] text-white' : 'text-[#9890B5] hover:text-white'
+                }`}
+              >
+                Register ID
+              </button>
             </div>
 
             {authError && (
@@ -974,56 +1200,91 @@ export default function StudentPortalPage() {
               </div>
             )}
 
-            <form onSubmit={handleRegister} className="space-y-3">
-              <div>
-                <label className="text-xs font-bold text-[#D4CEE8] block mb-1">Full Name</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Rahul Sharma"
-                  value={authName}
-                  onChange={(e) => setAuthName(e.target.value)}
-                  className="w-full bg-[#12101C] border-[1.5px] border-[#312C4A] rounded-xl px-3 py-2 text-sm text-white placeholder-[#78728C] focus:outline-none focus:border-[#F25C2A]"
-                />
-              </div>
+            {authMode === 'login' ? (
+              <form onSubmit={handleLogin} className="space-y-3">
+                <div>
+                  <label className="text-xs font-bold text-[#D4CEE8] block mb-1">
+                    Student ID or Mobile Number
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. CB-1042 or 9876543210"
+                    value={loginIdentifier}
+                    onChange={(e) => setLoginIdentifier(e.target.value)}
+                    className="w-full bg-[#12101C] border-[1.5px] border-[#312C4A] rounded-xl px-3 py-2 text-sm text-white placeholder-[#78728C] focus:outline-none focus:border-[#F25C2A]"
+                  />
+                </div>
 
-              <div>
-                <label className="text-xs font-bold text-[#D4CEE8] block mb-1">Mobile Number</label>
-                <input
-                  type="tel"
-                  required
-                  placeholder="e.g. 9876543210"
-                  value={authPhone}
-                  onChange={(e) => setAuthPhone(e.target.value)}
-                  className="w-full bg-[#12101C] border-[1.5px] border-[#312C4A] rounded-xl px-3 py-2 text-sm text-white placeholder-[#78728C] focus:outline-none focus:border-[#F25C2A]"
-                />
-              </div>
+                <div>
+                  <label className="text-xs font-bold text-[#D4CEE8] block mb-1">
+                    PIN / Password (Optional)
+                  </label>
+                  <input
+                    type="password"
+                    placeholder="Enter PIN if set"
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    className="w-full bg-[#12101C] border-[1.5px] border-[#312C4A] rounded-xl px-3 py-2 text-sm text-white placeholder-[#78728C] focus:outline-none focus:border-[#F25C2A]"
+                  />
+                </div>
 
-              <div>
-                <label className="text-xs font-bold text-[#D4CEE8] block mb-1">
-                  PIN / Password (Optional)
-                </label>
-                <input
-                  type="password"
-                  placeholder="4 to 6 digit PIN"
-                  value={authPassword}
-                  onChange={(e) => setAuthPassword(e.target.value)}
-                  className="w-full bg-[#12101C] border-[1.5px] border-[#312C4A] rounded-xl px-3 py-2 text-sm text-white placeholder-[#78728C] focus:outline-none focus:border-[#F25C2A]"
-                />
-              </div>
+                <button
+                  type="submit"
+                  disabled={isLoadingAuth}
+                  className="w-full py-2.5 rounded-xl bg-[#F25C2A] hover:bg-[#D64516] text-white font-extrabold text-sm transition disabled:opacity-50"
+                >
+                  {isLoadingAuth ? 'Signing In...' : 'Sign In'}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleRegister} className="space-y-3">
+                <div>
+                  <label className="text-xs font-bold text-[#D4CEE8] block mb-1">Full Name</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Rahul Sharma"
+                    value={authName}
+                    onChange={(e) => setAuthName(e.target.value)}
+                    className="w-full bg-[#12101C] border-[1.5px] border-[#312C4A] rounded-xl px-3 py-2 text-sm text-white placeholder-[#78728C] focus:outline-none focus:border-[#F25C2A]"
+                  />
+                </div>
 
-              <button
-                type="submit"
-                disabled={isLoadingAuth}
-                className="w-full py-2.5 rounded-xl bg-[#F25C2A] hover:bg-[#D64516] text-white font-extrabold text-sm transition disabled:opacity-50"
-              >
-                {isLoadingAuth ? 'Generating Your ID...' : 'Get My Canteen ID'}
-              </button>
-            </form>
+                <div>
+                  <label className="text-xs font-bold text-[#D4CEE8] block mb-1">Mobile Number</label>
+                  <input
+                    type="tel"
+                    required
+                    placeholder="e.g. 9876543210"
+                    value={authPhone}
+                    onChange={(e) => setAuthPhone(e.target.value)}
+                    className="w-full bg-[#12101C] border-[1.5px] border-[#312C4A] rounded-xl px-3 py-2 text-sm text-white placeholder-[#78728C] focus:outline-none focus:border-[#F25C2A]"
+                  />
+                </div>
 
-            <p className="text-[11px] text-[#9890B5] text-center">
-              Already registered? Entering your phone number logs you back in.
-            </p>
+                <div>
+                  <label className="text-xs font-bold text-[#D4CEE8] block mb-1">
+                    PIN / Password (Optional)
+                  </label>
+                  <input
+                    type="password"
+                    placeholder="4 to 6 digit PIN"
+                    value={authPassword}
+                    onChange={(e) => setAuthPassword(e.target.value)}
+                    className="w-full bg-[#12101C] border-[1.5px] border-[#312C4A] rounded-xl px-3 py-2 text-sm text-white placeholder-[#78728C] focus:outline-none focus:border-[#F25C2A]"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isLoadingAuth}
+                  className="w-full py-2.5 rounded-xl bg-[#F25C2A] hover:bg-[#D64516] text-white font-extrabold text-sm transition disabled:opacity-50"
+                >
+                  {isLoadingAuth ? 'Generating Your ID...' : 'Get My Canteen ID'}
+                </button>
+              </form>
+            )}
           </div>
         </div>
       )}
