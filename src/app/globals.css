@@ -1,26 +1,60 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --cb-bg: #FBF7F0;
+  --cb-surface: #FFFFFF;
+  --cb-surface-2: #F4ECE0;
+  --cb-ink: #1B182E;
+  --cb-border: #E5DDD0;
+  --cb-mikan: #F25C2A;
+  --cb-matcha: #15803D;
 }
 
-@theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+.dark {
+  --cb-bg: #12101C;
+  --cb-surface: #191626;
+  --cb-surface-2: #231F36;
+  --cb-ink: #F8F5FF;
+  --cb-border: #332D4F;
+  --cb-mikan: #F25C2A;
+  --cb-matcha: #22C55E;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans), system-ui, -apple-system, sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+.font-mono {
+  font-family: var(--font-mono), ui-monospace, monospace;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes steamRise {
+  0% { transform: translateY(2px); opacity: 0.25; }
+  50% { transform: translateY(-3px); opacity: 0.95; }
+  100% { transform: translateY(2px); opacity: 0.25; }
+}
+
+.cb-steam {
+  animation: steamRise 2.4s ease-in-out infinite;
+}
+
+@keyframes floatBob {
+  0%, 100% { transform: translateY(0px); }
+  50% { transform: translateY(-3px); }
+}
+
+.cb-bob {
+  animation: floatBob 3s ease-in-out infinite;
+}
+
+.scrollbar-none {
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
 }
